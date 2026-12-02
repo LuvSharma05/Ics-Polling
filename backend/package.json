@@ -9,6 +9,8 @@
     "dev": "node --watch src/index.js",
     "demo:change": "node scripts/demo.js change",
     "demo:reset": "node scripts/demo.js reset",
+    "demo:change:deploy": "node scripts/demo.js change --deploy",
+    "demo:reset:deploy": "node scripts/demo.js reset --deploy",
     "db:clear": "node scripts/clear-db.js"
   },
   "engines": {

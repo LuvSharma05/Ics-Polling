@@ -38,10 +38,16 @@ By default the backend serves `feed/public/calendar.ics` itself at
 ## Demo (section 6 of the approach)
 
 ```bash
-npm run demo:change   # edit evt-002 title, remove evt-003, add evt-006
-# wait one poll -> status page shows +1 added, 1 updated, 1 cancelled, 3 unchanged
-npm run demo:reset    # back to v1
-npm run db:clear      # wipe DB to start over
+# Against the Vercel feed: swap + git commit + push (Vercel redeploys automatically)
+npm run demo:change:deploy   # edit evt-002 title, remove evt-003, add evt-006
+# after the redeploy, next poll -> +1 added, 1 updated, 1 cancelled, 3 unchanged
+npm run demo:reset:deploy    # back to v1
+
+# Local only (FEED_URL pointing at /local-feed): swap the file, no push
+npm run demo:change
+npm run demo:reset
+
+npm run db:clear             # wipe DB to start over
 ```
 
 ## Host the feed on Vercel
