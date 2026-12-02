@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ICS Polling Status</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #6b7385; --border: #e3e6eb;
+    --green: #1a7f4b; --blue: #2457c5; --red: #b42318; --amber: #a15c00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151b; --card:#1b1f27; --text:#e6e9ef; --muted:#97a0b0; --border:#2b313c;
+      --green:#4cc38a; --blue:#7aa2ff; --red:#ff7b72; --amber:#e3a548; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 1000px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 28px 0 10px; }
+  .muted { color: var(--muted); }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-top: 16px; }
+  .stat .n { font-size: 26px; font-weight: 600; }
+  .stat .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .added { color: var(--green); } .updated { color: var(--blue); } .cancelled { color: var(--red); }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; border: 1px solid currentColor; }
+  .synced { color: var(--green); } .unchanged { color: var(--muted); } .error { color: var(--red); }
+  button { font: inherit; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--blue); }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: nowrap; }
+  td.wrap { white-space: normal; }
+  th { font-size: 12px; color: var(--muted); font-weight: 500; }
+  tr.is-cancelled td { opacity: .55; text-decoration: line-through; }
+  tr.is-cancelled td.status { text-decoration: none; opacity: 1; }
+  code { font-size: 12px; word-break: break-all; }
+  ul.log { list-style: none; padding: 0; margin: 0; }
+  ul.log li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  ul.log li:last-child { border-bottom: 0; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row">
+    <div>
+      <h1>ICS Polling Status</h1>
+      <div class="muted">Feed: <code id="feedUrl">…</code></div>
+    </div>
+    <button id="pollNow">Poll now</button>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <div class="row">
+      <div>Last check: <b id="lastCheck">–</b> <span id="lastResult"></span></div>
+      <div>Last sync (feed changed): <b id="lastSync">–</b></div>
+      <div class="muted">Every <span id="interval">?</span>s · polls this run: <span id="pollCount">0</span></div>
+    </div>
+    <div id="err" class="error" style="margin-top:6px"></div>
+  </div>
+
+  <h2>Last sync result</h2>
+  <div class="grid" style="margin-top:0">
+    <div class="card stat"><div class="n added" id="cAdded">–</div><div class="l">Added</div></div>
+    <div class="card stat"><div class="n updated" id="cUpdated">–</div><div class="l">Updated</div></div>
+    <div class="card stat"><div class="n cancelled" id="cCancelled">–</div><div class="l">Cancelled</div></div>
+    <div class="card stat"><div class="n" id="cUnchanged">–</div><div class="l">Unchanged</div></div>
+  </div>
+
+  <h2>Events in database <span class="muted" id="totals"></span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>UID</th><th>Title</th><th>Start</th><th>Seq</th><th>Status</th><th>Last changed</th></tr></thead>
+      <tbody id="events"></tbody>
+    </table>
+  </div>
+
+  <h2>Sync history</h2>
+  <div class="card"><ul class="log" id="log"><li class="muted">No syncs yet.</li></ul></div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const fmt = (d) => (d ? new Date(d).toLocaleString() : '–');
+
+async function load() {
+  try {
+    const [status, events] = await Promise.all([
+      fetch('/api/status').then((r) => r.json()),
+      fetch('/api/events').then((r) => r.json()),
+    ]);
+
+    $('feedUrl').textContent = status.feedUrl;
+    $('interval').textContent = status.pollIntervalSeconds;
+    $('pollCount').textContent = status.poller.pollCount;
+    $('lastCheck').textContent = fmt(status.poller.lastCheckedAt);
+    const r = status.poller.lastResult;
+    $('lastResult').innerHTML = r ? `<span class="pill ${r}">${r}</span>` : '';
+    $('lastSync').textContent = fmt(status.lastSyncAt);
+    $('err').textContent = status.poller.lastError || '';
+
+    const c = status.lastCounts || {};
+    $('cAdded').textContent = c.added ?? '–';
+    $('cUpdated').textContent = c.updated ?? '–';
+    $('cCancelled').textContent = c.cancelled ?? '–';
+    $('cUnchanged').textContent = c.unchanged ?? '–';
+
+    const t = status.totals;
+    $('totals').textContent = `· ${events.length} total, ${t.confirmed || 0} active, ${t.cancelled || 0} cancelled`;
+
+    $('events').innerHTML = events.map((e) => `
+      <tr class="${e.status === 'cancelled' ? 'is-cancelled' : ''}">
+        <td><code>${esc(e.uid)}</code></td>
+        <td class="wrap">${esc(e.summary)}</td>
+        <td>${e.allDay ? new Date(e.start).toLocaleDateString() + ' (all day)' : fmt(e.start)}</td>
+        <td>${e.sequence}</td>
+        <td class="status"><span class="pill ${e.status === 'cancelled' ? 'cancelled' : 'synced'}">${esc(e.status)}</span>
+          ${e.cancelReason ? `<div class="muted" style="font-size:12px">${esc(e.cancelReason.replace(/_/g, ' '))}</div>` : ''}</td>
+        <td>${fmt(e.lastChangedAt)}</td>
+      </tr>`).join('') || '<tr><td colspan="6" class="muted">No events yet.</td></tr>';
+
+    $('log').innerHTML = status.recent.map((l) => {
+      if (l.result === 'error') return `<li><span class="pill error">error</span> ${fmt(l.at)} — ${esc(l.error)}</li>`;
+      const c = l.counts;
+      const details = (l.changes || []).map((ch) =>
+        `<div style="padding-left:12px"><span class="${ch.type}">${ch.type}</span> <code>${esc(ch.uid)}</code> “${esc(ch.summary)}”${ch.fields?.length && ch.type === 'updated' ? ` <span class="muted">(${esc(ch.fields.join(', '))})</span>` : ''}</div>`
+      ).join('');
+      return `<li><span class="pill synced">synced</span> ${fmt(l.at)} —
+        <span class="added">+${c.added}</span> · <span class="updated">~${c.updated}</span> ·
+        <span class="cancelled">×${c.cancelled}</span> · ${c.unchanged} unchanged
+        <span class="muted">(${l.durationMs} ms)</span>${details}</li>`;
+    }).join('') || '<li class="muted">No syncs yet.</li>';
+  } catch (e) {
+    $('err').textContent = 'Could not reach backend: ' + e.message;
+  }
+}
+
+$('pollNow').onclick = async () => {
+  $('pollNow').disabled = true;
+  await fetch('/api/sync', { method: 'POST' });
+  $('pollNow').disabled = false;
+  load();
+};
+
+load();
+setInterval(load, 3000);
+</script>
+</body>
+</html>

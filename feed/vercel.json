@@ -1,0 +1,13 @@
+{
+  "outputDirectory": "public",
+  "headers": [
+    {
+      "source": "/(.*)\\.ics",
+      "headers": [
+        { "key": "Content-Type", "value": "text/calendar; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    }
+  ]
+}

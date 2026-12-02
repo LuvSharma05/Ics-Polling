@@ -1,0 +1,23 @@
+{
+  "name": "ics-polling-backend",
+  "version": "1.0.0",
+  "description": "POC: poll a hosted .ics feed, detect changes by UID and keep MongoDB in sync",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "demo:change": "node scripts/demo.js change",
+    "demo:reset": "node scripts/demo.js reset",
+    "db:clear": "node scripts/clear-db.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "mongoose": "^9.13.1",
+    "node-ical": "^0.27.7"
+  }
+}
