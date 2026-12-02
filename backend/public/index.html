@@ -35,7 +35,12 @@
   td.wrap { white-space: normal; }
   th { font-size: 12px; color: var(--muted); font-weight: 500; }
   tr.is-cancelled td { opacity: .55; text-decoration: line-through; }
-  tr.is-cancelled td.status { text-decoration: none; opacity: 1; }
+  tr.is-cancelled td.status, tr.is-cancelled td.change { text-decoration: none; opacity: 1; }
+  tr.row-added td { background: color-mix(in srgb, var(--green) 10%, transparent); }
+  tr.row-updated td { background: color-mix(in srgb, var(--blue) 10%, transparent); }
+  tr.row-cancelled td { background: color-mix(in srgb, var(--red) 8%, transparent); }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; color: #fff; }
+  .badge.added { background: var(--green); } .badge.updated { background: var(--blue); } .badge.cancelled { background: var(--red); }
   code { font-size: 12px; word-break: break-all; }
   ul.log { list-style: none; padding: 0; margin: 0; }
   ul.log li { padding: 8px 0; border-bottom: 1px solid var(--border); }
@@ -72,7 +77,7 @@
   <h2>Events in database <span class="muted" id="totals"></span></h2>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>UID</th><th>Title</th><th>Start</th><th>Seq</th><th>Status</th><th>Last changed</th></tr></thead>
+      <thead><tr><th>Last sync</th><th>UID</th><th>Title</th><th>Start</th><th>Seq</th><th>Status</th><th>Last changed</th></tr></thead>
       <tbody id="events"></tbody>
     </table>
   </div>
@@ -111,8 +116,21 @@ async function load() {
     const t = status.totals;
     $('totals').textContent = `· ${events.length} total, ${t.confirmed || 0} active, ${t.cancelled || 0} cancelled`;
 
-    $('events').innerHTML = events.map((e) => `
-      <tr class="${e.status === 'cancelled' ? 'is-cancelled' : ''}">
+    // What happened to each UID in the most recent sync that found changes
+    const lastSync = status.recent.find((l) => l.result === 'synced');
+    const changeByUid = new Map((lastSync?.changes || []).map((ch) => [ch.uid, ch]));
+
+    $('events').innerHTML = events.map((e) => {
+      const ch = changeByUid.get(e.uid);
+      const cls = [e.status === 'cancelled' ? 'is-cancelled' : '', ch ? 'row-' + ch.type : ''].join(' ');
+      const badge = ch
+        ? `<span class="badge ${ch.type}">${ch.type}</span>` +
+          (ch.type === 'updated' && ch.fields?.length
+            ? `<div class="muted" style="font-size:12px">${esc(ch.fields.join(', '))}</div>` : '')
+        : '<span class="muted">unchanged</span>';
+      return `
+      <tr class="${cls}">
+        <td class="change">${badge}</td>
         <td><code>${esc(e.uid)}</code></td>
         <td class="wrap">${esc(e.summary)}</td>
         <td>${e.allDay ? new Date(e.start).toLocaleDateString() + ' (all day)' : fmt(e.start)}</td>
@@ -120,7 +138,8 @@ async function load() {
         <td class="status"><span class="pill ${e.status === 'cancelled' ? 'cancelled' : 'synced'}">${esc(e.status)}</span>
           ${e.cancelReason ? `<div class="muted" style="font-size:12px">${esc(e.cancelReason.replace(/_/g, ' '))}</div>` : ''}</td>
         <td>${fmt(e.lastChangedAt)}</td>
-      </tr>`).join('') || '<tr><td colspan="6" class="muted">No events yet.</td></tr>';
+      </tr>`;
+    }).join('') || '<tr><td colspan="7" class="muted">No events yet.</td></tr>';
 
     $('log').innerHTML = status.recent.map((l) => {
       if (l.result === 'error') return `<li><span class="pill error">error</span> ${fmt(l.at)} — ${esc(l.error)}</li>`;
