@@ -88,7 +88,7 @@
   <div class="row">
     <div>
       <h1>ICS Polling Status</h1>
-      <div class="muted">Feed: <code id="feedUrl">…</code></div>
+      <div class="muted">Feed: <code id="feedUrl">…</code> <span id="doctor"></span></div>
     </div>
     <button id="pollNow">Poll now</button>
   </div>
@@ -97,7 +97,7 @@
     <div class="row">
       <div>Last check: <b id="lastCheck">–</b> <span id="lastResult"></span></div>
       <div>Last sync (feed changed): <b id="lastSync">–</b></div>
-      <div class="muted">Every <span id="interval">?</span>s · polls this run: <span id="pollCount">0</span></div>
+      <div class="muted">Every <span id="interval">?</span> · polls this run: <span id="pollCount">0</span></div>
     </div>
     <div id="err" class="error" style="margin-top:6px"></div>
   </div>
@@ -181,8 +181,10 @@ async function load() {
       eventsVersion = version;
     }
 
-    $('feedUrl').textContent = status.feedUrl;
-    $('interval').textContent = status.pollIntervalSeconds;
+    $('feedUrl').textContent = status.feed;
+    $('doctor').textContent = status.doctor ? '· only ' + status.doctor : '';
+    const iv = status.pollIntervalSeconds;
+    $('interval').textContent = iv >= 60 && iv % 60 === 0 ? iv / 60 + ' min' : iv + 's';
     $('pollCount').textContent = status.poller.pollCount;
     $('lastCheck').textContent = fmt(status.poller.lastCheckedAt);
     const r = status.poller.lastResult;
@@ -205,6 +207,7 @@ async function load() {
     const sig = (lastSync?._id || '') + '|' + eventsVersion;
     if (sig !== renderedSig) {
       changeByKey = new Map((lastSync?.changes || []).map((ch) => [ch.key, ch]));
+      lastSyncAt = lastSync ? +new Date(lastSync.at) : null;
       renderedSig = sig;
       renderEvents();
     }
@@ -230,14 +233,25 @@ async function load() {
 
 $('pollNow').onclick = async () => {
   $('pollNow').disabled = true;
-  await fetch('/api/sync', { method: 'POST' });
+  const r = await fetch('/api/sync', { method: 'POST' }).then((x) => x.json()).catch(() => null);
   $('pollNow').disabled = false;
-  load();
+  await load();
+  if (r && r.result === 'skipped') $('err').textContent = 'Not polled: ' + r.reason;
 };
 
 // ---- Appointments table (grouped by IST day) ----
 let changeByKey = new Map();
+let lastSyncAt = null;
 let renderedSig = null;
+// What the last sync did to this appointment. The log keeps at most 100 changes,
+// so fall back to the appointment's own timestamps (they equal the sync time).
+function changeOf(e) {
+  const ch = changeByKey.get(e.key);
+  if (ch) return ch;
+  if (!lastSyncAt || +new Date(e.lastChangedAt) !== lastSyncAt) return null;
+  if (e.status === 'cancelled') return { type: 'cancelled' };
+  return { type: +new Date(e.firstSeenAt) === lastSyncAt ? 'added' : 'updated' };
+}
 const IST = 'Asia/Kolkata';
 const istDay = (d) => new Date(new Date(d).getTime() + 330 * 60000).toISOString().slice(0, 10);
 const istTime = (d) => new Date(new Date(d).getTime() + 330 * 60000).toISOString().slice(11, 16);
@@ -254,7 +268,7 @@ function renderEvents() {
     (!day || istDay(e.start) === day) &&
     (!name || (e.summary || '').toLowerCase() === name || (e.summary || '').toLowerCase().includes(name) && !/^patient \d+$/.test(name)) &&
     (st === 'all' || (st === 'cancelled' ? e.status === 'cancelled' : e.status !== 'cancelled')) &&
-    (!onlyChanged || changeByKey.has(e.key))
+    (!onlyChanged || changeOf(e))
   );
 
   const groups = new Map();
@@ -273,7 +287,7 @@ function renderEvents() {
       <span class="muted">· ${list.length} appointment(s)${active !== list.length ? `, ${active} active` : ''}</span>
       &nbsp;<a class="link" data-check="${d}">check free slots for this day →</a></td></tr>`;
     for (const e of list) {
-      const ch = changeByKey.get(e.key);
+      const ch = changeOf(e);
       const cls = [e.status === 'cancelled' ? 'is-cancelled' : '', ch ? 'row-' + ch.type : ''].join(' ');
       const badge = ch
         ? `<span class="badge ${ch.type}">${ch.type}</span>` +
@@ -310,7 +324,7 @@ $('fsDate').value = istToday;
 
 function renderSlots(r) {
   const head = `<div><b>${esc(r.weekday)} ${esc(r.date)}</b> · ${esc(r.period)} <span class="muted">(${esc(r.periodHours)} IST)</span></div>`;
-  const asOf = `<div class="muted" style="font-size:12px;margin-top:6px">As of ${fmt(r.asOf)}${r.sync ? ` · synced first: ${esc(r.sync.result)}${r.sync.error ? ' (' + esc(r.sync.error) + ')' : ''}` : ''}</div>`;
+  const asOf = `<div class="muted" style="font-size:12px;margin-top:6px">As of ${fmt(r.asOf)}${r.sync ? ` · synced first: ${esc(r.sync.result)}${r.sync.error ? ' (' + esc(r.sync.error) + ')' : ''}${r.sync.reason ? ' (' + esc(r.sync.reason) + ')' : ''}` : ''}</div>`;
   const chips = (slots) => `<div class="slots">${slots.map((s) => `<span class="slot">${esc(s.start)}</span>`).join('')}</div>`;
 
   if (r.closed) {

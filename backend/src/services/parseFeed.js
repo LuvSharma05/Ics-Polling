@@ -49,18 +49,43 @@ function listHash(events) {
   return crypto.createHash('sha256').update(lines.join('\n')).digest('hex');
 }
 
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+
 /**
- * Parse raw .ics text into a Map<key, normalizedEvent>.
- * Only VEVENTs are kept. Recurring events are stored as their master
- * event + RRULE text (full expansion is out of scope for the POC).
+ * Practo titles end with the doctor, e.g. "rajiv duggal (Dr.Nitesh Motwani)".
+ * Keep an event unless it names a different doctor; titles without a doctor
+ * (like the anonymised samples) are always kept.
  */
-function parseFeed(body) {
+function forDoctor(summary, doctor) {
+  if (!doctor) return true;
+  const m = String(summary).match(/\((dr\.?[^)]*)\)\s*$/i);
+  if (!m) return true;
+  return norm(m[1]).replace(/^dr/, '') === norm(doctor).replace(/^dr/, '');
+}
+
+/**
+ * Parse raw .ics text.
+ * Returns { events: Map<key, normalizedEvent>, total, windowStart }:
+ *   total       - VEVENTs in the file, before the doctor filter
+ *   windowStart - earliest start in the file. Practo only exports a rolling
+ *                 window (about the last 45 days), so anything older than
+ *                 this simply aged out of the export.
+ * Recurring events are stored as their master event + RRULE text
+ * (full expansion is out of scope for the POC).
+ */
+function parseFeed(body, { doctor = '' } = {}) {
   const parsed = ical.sync.parseICS(body);
   const events = new Map();
   const seen = new Map(); // baseKey -> how many times seen
+  let total = 0;
+  let windowStart = null;
 
   for (const item of Object.values(parsed)) {
     if (!item || item.type !== 'VEVENT' || !item.uid) continue;
+    total += 1;
+    const st = toDate(item.start);
+    if (st && (!windowStart || st < windowStart)) windowStart = st;
+    if (!forDoctor(text(item.summary) || '', doctor)) continue;
 
     const status = (text(item.status) || 'CONFIRMED').toLowerCase();
     const ev = {
@@ -85,7 +110,7 @@ function parseFeed(body) {
     events.set(ev.key, ev);
   }
 
-  return events;
+  return { events, total, windowStart };
 }
 
 module.exports = { parseFeed, listHash, HASHED_FIELDS };

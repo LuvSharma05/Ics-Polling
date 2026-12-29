@@ -4,7 +4,7 @@ const { runSync } = require('./services/syncService');
  * Simple self-rescheduling loop: the next poll is scheduled only after the
  * current one finishes, so polls can never overlap even if a fetch is slow.
  */
-function startScheduler({ feedUrl, intervalSeconds }) {
+function startScheduler({ feedUrl, feedLabel, intervalSeconds }) {
   let timer = null;
   let stopped = false;
 
@@ -31,7 +31,7 @@ function startScheduler({ feedUrl, intervalSeconds }) {
     if (!stopped) timer = setTimeout(tick, intervalSeconds * 1000);
   };
 
-  console.log(`[scheduler] polling ${feedUrl} every ${intervalSeconds}s`);
+  console.log(`[scheduler] polling ${feedLabel} every ${intervalSeconds}s`);
   tick();
 
   return () => {

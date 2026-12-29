@@ -2,7 +2,7 @@ const express = require('express');
 const Event = require('../models/Event');
 const SyncState = require('../models/SyncState');
 const SyncLog = require('../models/SyncLog');
-const { runSync, runtime } = require('../services/syncService');
+const { runSyncOnDemand, runtime } = require('../services/syncService');
 const { findFreeSlots } = require('../services/freeSlots');
 const clinic = require('../clinic');
 
@@ -13,13 +13,14 @@ module.exports = function apiRouter(config) {
   router.get('/status', async (req, res, next) => {
     try {
       const [state, totals, recent] = await Promise.all([
-        SyncState.findOne({ feedUrl: config.feedUrl }).lean(),
+        SyncState.findOne({ feedId: config.feedId }).lean(),
         Event.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
         // a first sync lists every appointment; cap the change list per entry
         SyncLog.find({}, { changes: { $slice: 100 } }).sort({ at: -1 }).limit(15).lean(),
       ]);
       res.json({
-        feedUrl: config.feedUrl,
+        feed: config.feedLabel, // masked - the real link stays in .env
+        doctor: config.doctor || null,
         pollIntervalSeconds: config.pollIntervalSeconds,
         poller: runtime,
         lastSyncAt: state?.lastSyncAt ?? null,
@@ -39,7 +40,7 @@ module.exports = function apiRouter(config) {
       const filter = req.query.status ? { status: req.query.status } : {};
       const events = await Event.find(filter, {
         key: 1, uid: 1, summary: 1, start: 1, end: 1, allDay: 1,
-        status: 1, cancelReason: 1, lastChangedAt: 1,
+        status: 1, cancelReason: 1, lastChangedAt: 1, firstSeenAt: 1,
       }).sort({ start: 1 }).lean();
       res.json(events);
     } catch (e) {
@@ -55,7 +56,7 @@ module.exports = function apiRouter(config) {
     try {
       let sync = null;
       if (['1', 'true', 'yes'].includes(String(req.query.sync).toLowerCase())) {
-        sync = await runSync(config.feedUrl);
+        sync = await runSyncOnDemand(config.feedUrl);
       }
       const result = await findFreeSlots({
         date: req.query.date,
@@ -63,13 +64,13 @@ module.exports = function apiRouter(config) {
         limit: req.query.limit,
         detail: ['1', 'true', 'yes'].includes(String(req.query.detail).toLowerCase()),
       });
-      const state = await SyncState.findOne({ feedUrl: config.feedUrl }, { updatedAt: 1, lastSyncAt: 1 }).lean();
+      const state = await SyncState.findOne({ feedId: config.feedId }, { updatedAt: 1, lastSyncAt: 1 }).lean();
       res.json({
         ...result,
         // data is as fresh as the last successful read of the feed
         asOf: runtime.lastOkAt ?? state?.updatedAt ?? null,
         lastChangeAt: state?.lastSyncAt ?? null,
-        sync: sync && { result: sync.result, error: sync.error },
+        sync: sync && { result: sync.result, error: sync.error, reason: sync.reason },
       });
     } catch (e) {
       if (e.status) return res.status(e.status).json({ error: e.message });
@@ -84,7 +85,7 @@ module.exports = function apiRouter(config) {
 
   // Trigger a poll right now (handy for demos)
   router.post('/sync', async (req, res) => {
-    res.json(await runSync(config.feedUrl));
+    res.json(await runSyncOnDemand(config.feedUrl));
   });
 
   return router;

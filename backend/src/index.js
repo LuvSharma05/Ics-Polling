@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const config = require('./config');
 const { connectDB } = require('./db');
 const Event = require('./models/Event');
+const SyncState = require('./models/SyncState');
 const apiRouter = require('./routes/api');
 const { startScheduler } = require('./scheduler');
 
@@ -18,15 +19,17 @@ async function main() {
       `${legacy} stored events have no fingerprint key (old UID-based data). Run "npm run db:clear" and start again.`
     );
   }
-  // Create the key / start indexes and drop the old unique UID index.
+  // Create the key / start indexes and drop old ones (UID, feed URL).
   await Event.syncIndexes();
+  await SyncState.syncIndexes();
 
   const app = express();
   app.use(express.json());
 
-  // Optional: serve ../feed/public locally so the POC works before Vercel is set up.
+  // Test mode: serve the anonymised sample calendar from ../local-feed, so the
+  // POC runs without the Practo link (npm run demo:* swaps the file).
   if (config.serveLocalFeed) {
-    const feedDir = path.resolve(__dirname, '../../feed/public');
+    const feedDir = path.resolve(__dirname, '../local-feed');
     app.use(
       '/local-feed',
       express.static(feedDir, {
@@ -50,11 +53,14 @@ async function main() {
 
   const server = app.listen(config.port, () => {
     console.log(`[http] status page: http://localhost:${config.port}`);
+    console.log(`[feed] ${config.isLocalFeed ? 'local sample feed (test mode)' : config.feedLabel}` +
+      (config.doctor ? ` - only ${config.doctor}` : ''));
     if (config.serveLocalFeed) {
       console.log(`[http] local feed:  http://localhost:${config.port}/local-feed/calendar.ics`);
     }
     const stop = startScheduler({
       feedUrl: config.feedUrl,
+      feedLabel: config.feedLabel,
       intervalSeconds: config.pollIntervalSeconds,
     });
 

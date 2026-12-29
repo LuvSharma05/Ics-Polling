@@ -3,6 +3,7 @@ const SyncState = require('../models/SyncState');
 const SyncLog = require('../models/SyncLog');
 const { fetchFeed } = require('./fetchFeed');
 const { parseFeed, listHash, HASHED_FIELDS } = require('./parseFeed');
+const config = require('../config');
 
 // In-memory status of the poller. Unchanged polls only touch this object,
 // never the database, which keeps an idle feed at zero writes.
@@ -10,6 +11,7 @@ const runtime = {
   pollCount: 0,
   lastCheckedAt: null,
   lastResult: null, // 'synced' | 'reexport' | 'unchanged' | 'error'
+  lastFeedEvents: null, // VEVENTs in the last file read (before the doctor filter)
   lastOkAt: null, // last poll that read the feed successfully ("as of" time)
   lastError: null,
   running: false,
@@ -34,9 +36,12 @@ function changedFields(oldDoc, newEv) {
  *  3. parse  3b. same appointments as last time (a Practo re-export with new
  *     UIDs) -> remember the new body hash and stop
  *  4. compare by fingerprint key: insert new / update changed / cancel missing
+ *     (only inside the window the file covers - older ones just aged out)
  *  5. record hashes, time, counts
+ * The feed is stored under config.feedId (a hash), never under the URL itself.
  */
 async function pollOnce(feedUrl) {
+  const feedId = config.feedId;
   const started = Date.now();
   runtime.pollCount += 1;
   runtime.lastCheckedAt = new Date();
@@ -45,7 +50,7 @@ async function pollOnce(feedUrl) {
   const { body, hash } = await fetchFeed(feedUrl);
 
   // 2. Hash check
-  const state = await SyncState.findOne({ feedUrl }).lean();
+  const state = await SyncState.findOne({ feedId }).lean();
   if (state && state.lastHash === hash) {
     runtime.lastResult = 'unchanged';
     runtime.lastError = null;
@@ -54,13 +59,17 @@ async function pollOnce(feedUrl) {
   }
 
   // 3. Parse
-  const feedEvents = parseFeed(body);
+  const { events: feedEvents, total, windowStart } = parseFeed(body, { doctor: config.doctor });
+  // A calendar file with no appointments at all is almost certainly a broken
+  // export; refuse it rather than marking every stored appointment cancelled.
+  if (total === 0) throw new Error('Feed has no appointments - ignored, kept the last good data');
+  runtime.lastFeedEvents = total;
   const lHash = listHash(feedEvents);
   const now = new Date();
 
   // 3b. Same appointments, only the export changed (new UIDs / DTSTAMP).
   if (state && state.listHash === lHash) {
-    await SyncState.updateOne({ feedUrl }, { $set: { lastHash: hash } });
+    await SyncState.updateOne({ feedId }, { $set: { lastHash: hash } });
     await SyncLog.create({
       at: now,
       result: 'reexport',
@@ -131,9 +140,11 @@ async function pollOnce(feedUrl) {
 
   // Appointments that disappeared from the feed -> mark as cancelled (never delete).
   // A moved appointment shows up as one cancelled + one added, because its time
-  // is part of the fingerprint.
+  // is part of the fingerprint. Appointments that start before the first one
+  // in the file are not cancelled: Practo's export window moved past them.
   for (const old of existing) {
     if (feedEvents.has(old.key) || old.status === 'cancelled') continue;
+    if (windowStart && old.start && old.start < windowStart) continue;
     ops.push({
       updateOne: {
         filter: { key: old.key },
@@ -155,7 +166,7 @@ async function pollOnce(feedUrl) {
 
   // 5. Record hash, sync time, counts
   await SyncState.updateOne(
-    { feedUrl },
+    { feedId },
     { $set: { lastHash: hash, listHash: lHash, lastSyncAt: now, lastCounts: counts } },
     { upsert: true }
   );
@@ -196,4 +207,18 @@ async function runSync(feedUrl) {
   return inFlight;
 }
 
-module.exports = { runSync, runtime };
+/**
+ * On-demand sync ("Sync now", ?sync=true). Reaches the feed at most once per
+ * config.minSyncGapSeconds, so pressing the button repeatedly can't hammer Practo.
+ */
+async function runSyncOnDemand(feedUrl) {
+  const gapMs = config.minSyncGapSeconds * 1000;
+  const last = runtime.lastCheckedAt ? runtime.lastCheckedAt.getTime() : 0;
+  if (!inFlight && gapMs > 0 && Date.now() - last < gapMs) {
+    const wait = Math.ceil((gapMs - (Date.now() - last)) / 1000);
+    return { result: 'skipped', reason: `checked less than ${config.minSyncGapSeconds}s ago, try again in ${wait}s` };
+  }
+  return runSync(feedUrl);
+}
+
+module.exports = { runSync, runSyncOnDemand, runtime };
