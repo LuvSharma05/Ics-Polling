@@ -81,6 +81,28 @@
   tr.outside td { opacity: .45; }
   details.daybox { margin-top: 12px; }
   details.daybox summary { cursor: pointer; font-weight: 600; }
+
+  /* What changed */
+  .pollbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--green); display: inline-block; }
+  .dot.err { background: var(--red); }
+  .chcard { margin-bottom: 12px; padding: 0; overflow: hidden; }
+  .chcard .chhead { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+  .chcard.latest { border-color: var(--blue); box-shadow: 0 0 0 1px var(--blue) inset; }
+  .chcard table { border: 0; border-radius: 0; }
+  .chcard td, .chcard th { padding: 7px 16px; }
+  .chcard tr:last-child td { border-bottom: 0; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .k-booked { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green); }
+  .k-cancelled { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); }
+  .k-moved { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
+  .k-renamed, .k-updated { background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); }
+  .tag { display: inline-block; min-width: 96px; text-align: center; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+  tr.past td { opacity: .5; }
+  .latest-tag { font-size: 11px; font-weight: 600; color: #fff; background: var(--blue); padding: 1px 8px; border-radius: 99px; }
+  .strike { text-decoration: line-through; color: var(--muted); }
+  details.tech summary { cursor: pointer; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -122,13 +144,10 @@
     <div class="muted" style="margin-top:8px;font-size:12px">Calls <code id="fsUrl">GET /api/free-slots</code></div>
   </div>
 
-  <h2>Last sync result</h2>
-  <div class="grid" style="margin-top:0">
-    <div class="card stat"><div class="n added" id="cAdded">–</div><div class="l">Added</div></div>
-    <div class="card stat"><div class="n updated" id="cUpdated">–</div><div class="l">Updated</div></div>
-    <div class="card stat"><div class="n cancelled" id="cCancelled">–</div><div class="l">Cancelled</div></div>
-    <div class="card stat"><div class="n" id="cUnchanged">–</div><div class="l">Unchanged</div></div>
-  </div>
+  <h2>What changed</h2>
+  <div class="card pollbar" style="margin-bottom:12px" id="pollbar">…</div>
+  <div id="changes"></div>
+  <div style="text-align:center"><button id="moreChanges" style="display:none">Show older polls</button></div>
 
   <h2>Appointments in database <span class="muted" id="totals"></span></h2>
   <div class="card">
@@ -154,8 +173,8 @@
     </div>
   </div>
 
-  <h2>Sync history</h2>
-  <div class="card"><ul class="log" id="log"><li class="muted">No syncs yet.</li></ul></div>
+  <details class="tech" style="margin-top:28px"><summary>Technical sync log</summary>
+  <div class="card" style="margin-top:8px"><ul class="log" id="log"><li class="muted">No syncs yet.</li></ul></div></details>
 </main>
 
 <script>
@@ -164,6 +183,85 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<'
 const fmt = (d) => (d ? new Date(d).toLocaleString() : '–');
 // key = "<startISO>|<endISO>|<title>[#n]" -> readable start time
 const keyTime = (k) => { const t = String(k || '').split('|')[0]; return t && t !== '-' ? fmt(t) : ''; };
+
+// ---- What changed (one card per poll that changed appointments) ----
+const dIST = (iso) => new Date(iso).toLocaleDateString('en-GB', { timeZone: IST, weekday: 'short', day: '2-digit', month: 'short' });
+const tIST = (iso) => new Date(iso).toLocaleTimeString('en-GB', { timeZone: IST, hour: '2-digit', minute: '2-digit' });
+const whenIST = (iso) => `${dIST(iso)}, ${tIST(iso)}`;
+const ago = (iso) => {
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ${m % 60} min ago` : `${Math.floor(m / 1440)} d ago`;
+};
+const KIND = {
+  booked: ['New booking', 'new bookings', 'new booking'],
+  cancelled: ['Cancelled', 'cancelled', 'cancelled'],
+  moved: ['Moved', 'moved', 'moved'],
+  renamed: ['Name corrected', 'names corrected', 'name corrected'],
+  updated: ['Details changed', 'details changed', 'details changed'],
+};
+let changesVersion = null;
+let changesLimit = 5;
+
+function renderPollbar(status) {
+  const p = status.poller;
+  const iv = status.pollIntervalSeconds;
+  const next = p.lastCheckedAt ? new Date(new Date(p.lastCheckedAt).getTime() + iv * 1000) : null;
+  const res = p.lastResult === 'synced' ? '<b>found changes</b> (below)'
+    : p.lastResult === 'error' ? `<span class="error">failed: ${esc(p.lastError)}</span>`
+    : p.lastResult ? 'no new changes' : 'waiting for the first poll';
+  const quiet = p.quietPolls ? ` · ${p.quietPolls} poll${p.quietPolls === 1 ? '' : 's'} in a row with no change` : '';
+  $('pollbar').innerHTML = `<span class="dot ${p.lastResult === 'error' ? 'err' : ''}"></span>
+    <span>Last poll <b>${p.lastCheckedAt ? tIST(p.lastCheckedAt) : '–'}</b>
+    <span class="muted">(${p.lastCheckedAt ? ago(p.lastCheckedAt) : ''})</span>: ${res}${quiet}</span>
+    <span class="muted" style="margin-left:auto">Next poll ~${next ? tIST(next) : '–'}</span>`;
+}
+
+function chipsFor(summary) {
+  return Object.keys(KIND).filter((k) => summary[k])
+    .map((k) => `<span class="chip k-${k}">${summary[k]} ${summary[k] === 1 ? KIND[k][2] : KIND[k][1]}</span>`).join('');
+}
+
+function detailFor(r) {
+  if (r.kind === 'moved') return `was <span class="strike">${esc(dIST(r.fromStart))} ${esc(tIST(r.fromStart))}</span> → now ${esc(dIST(r.start))} ${esc(tIST(r.start))}`;
+  if (r.kind === 'renamed') return `<span class="strike">${esc(r.fromName)}</span> → ${esc(r.name)}`;
+  if (r.kind === 'updated') return r.fields?.length ? 'changed: ' + esc(r.fields.join(', ')) : '';
+  if (r.kind === 'booked') return 'slot is now taken';
+  if (r.kind === 'cancelled') return 'slot is free again';
+  return '';
+}
+
+async function loadChanges() {
+  const data = await fetch('/api/changes?limit=' + changesLimit).then((r) => r.json()).catch(() => null);
+  if (!data) return;
+  const now = Date.now();
+  $('changes').innerHTML = data.syncs.map((sy, i) => {
+    const latest = i === 0 ? ' <span class="latest-tag">Latest</span>' : '';
+    if (sy.initial) {
+      return `<div class="card chcard"><div class="chhead"><div><b>${whenIST(sy.at)}</b>${latest}
+        <span class="muted"> · first load</span></div>
+        <span class="chip k-booked">${sy.counts.added} appointments stored</span></div></div>`;
+    }
+    const upcoming = sy.rows.filter((r) => new Date(r.start) >= now).length;
+    const rows = sy.rows.map((r) => {
+      const past = new Date(r.end || r.start) < now;
+      return `<tr class="${past ? 'past' : ''}">
+        <td class="num">${esc(dIST(r.start))}</td>
+        <td class="num">${esc(tIST(r.start))}${r.end ? '–' + esc(tIST(r.end)) : ''}</td>
+        <td class="wrap">${esc(r.name)}</td>
+        <td><span class="tag k-${r.kind}">${KIND[r.kind][0]}</span></td>
+        <td class="wrap">${detailFor(r)}${past ? ' <span class="muted">(past)</span>' : ''}</td></tr>`;
+    }).join('');
+    return `<div class="card chcard ${i === 0 ? 'latest' : ''}">
+      <div class="chhead"><div><b>${whenIST(sy.at)}</b>${latest}
+        <span class="muted"> · ${sy.rows.length} change${sy.rows.length === 1 ? '' : 's'}, ${upcoming} upcoming</span></div>
+        <div class="chips">${chipsFor(sy.summary)}</div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Appointment day</th><th>Time (IST)</th><th>Patient</th><th>Change</th><th>What it means</th></tr></thead>
+        <tbody>${rows}</tbody></table></div></div>`;
+  }).join('') || '<div class="card muted">No polls with changes yet.</div>';
+  $('moreChanges').style.display = data.syncs.length >= changesLimit ? '' : 'none';
+}
+$('moreChanges').onclick = () => { changesLimit += 10; loadChanges(); };
 
 // The events list is large, so it is only re-fetched when a sync changed something.
 let events = [];
@@ -192,11 +290,8 @@ async function load() {
     $('lastSync').textContent = fmt(status.lastSyncAt);
     $('err').textContent = status.poller.lastError || '';
 
-    const c = status.lastCounts || {};
-    $('cAdded').textContent = c.added ?? '–';
-    $('cUpdated').textContent = c.updated ?? '–';
-    $('cCancelled').textContent = c.cancelled ?? '–';
-    $('cUnchanged').textContent = c.unchanged ?? '–';
+    renderPollbar(status);
+    if (version !== changesVersion) { changesVersion = version; loadChanges(); }
 
     const t = status.totals;
     $('totals').textContent = `· ${events.length} total, ${t.confirmed || 0} active, ${t.cancelled || 0} cancelled`;

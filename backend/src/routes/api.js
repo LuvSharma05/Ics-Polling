@@ -4,6 +4,7 @@ const SyncState = require('../models/SyncState');
 const SyncLog = require('../models/SyncLog');
 const { runSyncOnDemand, runtime } = require('../services/syncService');
 const { findFreeSlots } = require('../services/freeSlots');
+const { describeChanges } = require('../services/describeChanges');
 const clinic = require('../clinic');
 
 module.exports = function apiRouter(config) {
@@ -74,6 +75,36 @@ module.exports = function apiRouter(config) {
       });
     } catch (e) {
       if (e.status) return res.status(e.status).json({ error: e.message });
+      next(e);
+    }
+  });
+
+  // What changed, poll by poll: GET /api/changes?limit=10
+  // Only polls that changed appointments are listed (newest first). Polls that
+  // found nothing new are summed up in `quiet`. The very first sync (when the
+  // database was empty) is reported as `initial` without a row per appointment.
+  router.get('/changes', async (req, res, next) => {
+    try {
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 10));
+      const [logs, first] = await Promise.all([
+        SyncLog.find({ result: 'synced' }).sort({ at: -1 }).limit(limit).lean(),
+        SyncLog.findOne({ result: 'synced' }, { _id: 1 }).sort({ at: 1 }).lean(),
+      ]);
+      res.json({
+        now: new Date(),
+        lastCheckedAt: runtime.lastCheckedAt,
+        lastResult: runtime.lastResult,
+        lastError: runtime.lastError,
+        pollIntervalSeconds: config.pollIntervalSeconds,
+        // polls (since the server started) that found nothing new after the last change
+        quietPolls: runtime.quietPolls,
+        syncs: logs.map((l) => {
+          const initial = first && String(first._id) === String(l._id);
+          const d = initial ? { rows: [], summary: {} } : describeChanges(l.changes);
+          return { at: l.at, initial, counts: l.counts, summary: d.summary, rows: d.rows };
+        }),
+      });
+    } catch (e) {
       next(e);
     }
   });

@@ -11,6 +11,7 @@ const runtime = {
   pollCount: 0,
   lastCheckedAt: null,
   lastResult: null, // 'synced' | 'reexport' | 'unchanged' | 'error'
+  quietPolls: 0, // polls in a row that found no change
   lastFeedEvents: null, // VEVENTs in the last file read (before the doctor filter)
   lastOkAt: null, // last poll that read the feed successfully ("as of" time)
   lastError: null,
@@ -53,6 +54,7 @@ async function pollOnce(feedUrl) {
   const state = await SyncState.findOne({ feedId }).lean();
   if (state && state.lastHash === hash) {
     runtime.lastResult = 'unchanged';
+    runtime.quietPolls += 1;
     runtime.lastError = null;
     runtime.lastOkAt = new Date();
     return { result: 'unchanged' };
@@ -79,6 +81,7 @@ async function pollOnce(feedUrl) {
       changes: [],
     });
     runtime.lastResult = 'reexport';
+    runtime.quietPolls += 1;
     runtime.lastError = null;
     runtime.lastOkAt = now;
     return { result: 'reexport', unchanged: feedEvents.size };
@@ -164,6 +167,26 @@ async function pollOnce(feedUrl) {
 
   if (ops.length) await Event.bulkWrite(ops, { ordered: false });
 
+  // Nothing to update (e.g. only old appointments aged out of Practo's
+  // window): remember the new hashes, but report it like a re-export so it
+  // doesn't show up as a change.
+  if (!changes.length) {
+    await SyncState.updateOne({ feedId }, { $set: { lastHash: hash, listHash: lHash } }, { upsert: true });
+    await SyncLog.create({
+      at: now,
+      result: 'reexport',
+      feedHash: hash,
+      durationMs: Date.now() - started,
+      counts,
+      changes: [],
+    });
+    runtime.lastResult = 'reexport';
+    runtime.quietPolls += 1;
+    runtime.lastError = null;
+    runtime.lastOkAt = now;
+    return { result: 'reexport', unchanged: counts.unchanged };
+  }
+
   // 5. Record hash, sync time, counts
   await SyncState.updateOne(
     { feedId },
@@ -180,6 +203,7 @@ async function pollOnce(feedUrl) {
   });
 
   runtime.lastResult = 'synced';
+  runtime.quietPolls = 0;
   runtime.lastError = null;
   runtime.lastOkAt = now;
   return { result: 'synced', counts, changes };
