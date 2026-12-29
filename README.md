@@ -7,6 +7,43 @@ Status page with a "Find free slots" section at `http://localhost:4000`.
 The feed is an **anonymised** Practo export for one doctor (671 appointments, patients renamed
 "Patient N"). Never commit or deploy a real Practo export: it contains patient names.
 
+## How to test (quick start)
+
+The feed is already live at https://ics-polling1-feed.vercel.app/calendar.ics, so you only run
+the backend. You need **Node 18+** and a **MongoDB** (local, or a free MongoDB Atlas cluster).
+
+```bash
+git clone https://github.com/LuvSharma05/Ics-Polling.git
+cd Ics-Polling/backend
+npm install
+cp .env.example .env      # Windows: copy .env.example .env
+# open .env and set MONGO_URI to your MongoDB - nothing else needs changing
+npm start
+```
+
+Open http://localhost:4000. After the first poll (a few seconds) the 671 appointments appear.
+
+Try in **Find free slots**:
+
+| Date | Period | Expected |
+|---|---|---|
+| 30 Dec 2026 | Morning | 09:00, 09:30, 11:30, 12:30 free |
+| 31 Dec 2026 | Morning | 09:00, 09:30, 10:00, 10:30, 11:30 (+12:00) free |
+| 17 Dec 2026 | Any | Closed: doctor on leave |
+| 27 Dec 2026 | Any | Closed: Sunday |
+
+Past slots are never offered, so dates before today show as "past" in the full day check.
+Every result has a **Full day check** table listing each slot as free / booked (and by whom) /
+lunch / past, so the answer can be verified by eye. In **Appointments in database**, filter by
+date or patient, or click "check free slots for this day".
+
+The same answer as JSON: http://localhost:4000/api/free-slots?date=2026-12-30&period=morning&limit=5
+
+> Testers: do not run the `demo:*:deploy` scripts - they push to GitHub and change the shared
+> Vercel feed for everyone.
+
+## Project layout
+
 ```
 feed/                     <- deploy THIS folder to Vercel
   public/calendar.ics     <- the live feed (what gets served)
@@ -30,17 +67,18 @@ backend/
 
 ## Run locally
 
-1. Start MongoDB (Windows service, or `mongod --dbpath <folder>`).
-2. ```bash
-   cd backend
-   npm install
-   cp .env.example .env   # already done
-   npm start
-   ```
-3. Open http://localhost:4000. The 671 appointments appear after the first poll.
+See **How to test** above. Settings live in `backend/.env` (copied from `.env.example`):
 
-By default the backend serves `feed/public/calendar.ics` itself at
-`/local-feed/calendar.ics` and polls that, so you can test without Vercel.
+| Variable | Default | Change it? |
+|---|---|---|
+| `MONGO_URI` | `mongodb://127.0.0.1:27017/ics_polling` | **Yes**, to your MongoDB |
+| `FEED_URL` | the Vercel feed | No |
+| `PORT` | `4000` | Only if 4000 is taken |
+| `POLL_INTERVAL_SECONDS` | `15` | Optional |
+| `SERVE_LOCAL_FEED` | `true` | No |
+
+Offline: set `FEED_URL=http://localhost:4000/local-feed/calendar.ics` and the backend polls its
+own copy of `feed/public/calendar.ics` (same anonymised file).
 
 ## Find free slots
 
