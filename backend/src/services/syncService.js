@@ -2,14 +2,15 @@ const Event = require('../models/Event');
 const SyncState = require('../models/SyncState');
 const SyncLog = require('../models/SyncLog');
 const { fetchFeed } = require('./fetchFeed');
-const { parseFeed, HASHED_FIELDS } = require('./parseFeed');
+const { parseFeed, listHash, HASHED_FIELDS } = require('./parseFeed');
 
 // In-memory status of the poller. Unchanged polls only touch this object,
 // never the database, which keeps an idle feed at zero writes.
 const runtime = {
   pollCount: 0,
   lastCheckedAt: null,
-  lastResult: null, // 'synced' | 'unchanged' | 'error'
+  lastResult: null, // 'synced' | 'reexport' | 'unchanged' | 'error'
+  lastOkAt: null, // last poll that read the feed successfully ("as of" time)
   lastError: null,
   running: false,
 };
@@ -29,8 +30,11 @@ function changedFields(oldDoc, newEv) {
 
 /**
  * One poll cycle:
- *  1. fetch feed  2. compare hash -> stop if equal  3. parse
- *  4. insert new / update changed / cancel missing  5. record hash, time, counts
+ *  1. fetch feed  2. body hash equal -> stop (zero writes)
+ *  3. parse  3b. same appointments as last time (a Practo re-export with new
+ *     UIDs) -> remember the new body hash and stop
+ *  4. compare by fingerprint key: insert new / update changed / cancel missing
+ *  5. record hashes, time, counts
  */
 async function pollOnce(feedUrl) {
   const started = Date.now();
@@ -45,23 +49,42 @@ async function pollOnce(feedUrl) {
   if (state && state.lastHash === hash) {
     runtime.lastResult = 'unchanged';
     runtime.lastError = null;
+    runtime.lastOkAt = new Date();
     return { result: 'unchanged' };
   }
 
   // 3. Parse
   const feedEvents = parseFeed(body);
-
-  // 4. Compare by UID
-  const existing = await Event.find({}).lean();
-  const byUid = new Map(existing.map((e) => [e.uid, e]));
-
+  const lHash = listHash(feedEvents);
   const now = new Date();
+
+  // 3b. Same appointments, only the export changed (new UIDs / DTSTAMP).
+  if (state && state.listHash === lHash) {
+    await SyncState.updateOne({ feedUrl }, { $set: { lastHash: hash } });
+    await SyncLog.create({
+      at: now,
+      result: 'reexport',
+      feedHash: hash,
+      durationMs: Date.now() - started,
+      counts: { added: 0, updated: 0, cancelled: 0, unchanged: feedEvents.size },
+      changes: [],
+    });
+    runtime.lastResult = 'reexport';
+    runtime.lastError = null;
+    runtime.lastOkAt = now;
+    return { result: 'reexport', unchanged: feedEvents.size };
+  }
+
+  // 4. Compare by fingerprint key
+  const existing = await Event.find({}).lean();
+  const byKey = new Map(existing.map((e) => [e.key, e]));
+
   const ops = [];
   const changes = [];
   const counts = { added: 0, updated: 0, cancelled: 0, unchanged: 0 };
 
   for (const ev of feedEvents.values()) {
-    const old = byUid.get(ev.uid);
+    const old = byKey.get(ev.key);
     const cancelledInFeed = ev.status === 'cancelled';
     const cancelFields = cancelledInFeed
       ? { cancelReason: 'status_cancelled', cancelledAt: now }
@@ -74,7 +97,7 @@ async function pollOnce(feedUrl) {
         },
       });
       counts.added += 1;
-      changes.push({ type: 'added', uid: ev.uid, summary: ev.summary });
+      changes.push({ type: 'added', key: ev.key, uid: ev.uid, summary: ev.summary });
       continue;
     }
 
@@ -88,7 +111,7 @@ async function pollOnce(feedUrl) {
 
     ops.push({
       updateOne: {
-        filter: { uid: ev.uid },
+        filter: { key: ev.key },
         update: { $set: { ...ev, ...cancelFields, lastChangedAt: now } },
       },
     });
@@ -98,25 +121,22 @@ async function pollOnce(feedUrl) {
 
     if (cancelledInFeed && old.status !== 'cancelled') {
       counts.cancelled += 1;
-      changes.push({ type: 'cancelled', uid: ev.uid, summary: ev.summary, fields });
+      changes.push({ type: 'cancelled', key: ev.key, uid: ev.uid, summary: ev.summary, fields });
     } else {
       counts.updated += 1;
-      changes.push({ type: 'updated', uid: ev.uid, summary: ev.summary, fields });
+      changes.push({ type: 'updated', key: ev.key, uid: ev.uid, summary: ev.summary, fields });
     }
 
-    if (old.sequence > 0 && ev.sequence <= old.sequence && !reappeared) {
-      console.warn(
-        `[sync] ${ev.uid} changed but SEQUENCE did not increase (${old.sequence} -> ${ev.sequence})`
-      );
-    }
   }
 
-  // UIDs that disappeared from the feed -> mark as cancelled (never delete).
+  // Appointments that disappeared from the feed -> mark as cancelled (never delete).
+  // A moved appointment shows up as one cancelled + one added, because its time
+  // is part of the fingerprint.
   for (const old of existing) {
-    if (feedEvents.has(old.uid) || old.status === 'cancelled') continue;
+    if (feedEvents.has(old.key) || old.status === 'cancelled') continue;
     ops.push({
       updateOne: {
-        filter: { uid: old.uid },
+        filter: { key: old.key },
         update: {
           $set: {
             status: 'cancelled',
@@ -128,7 +148,7 @@ async function pollOnce(feedUrl) {
       },
     });
     counts.cancelled += 1;
-    changes.push({ type: 'cancelled', uid: old.uid, summary: old.summary, fields: ['status'] });
+    changes.push({ type: 'cancelled', key: old.key, uid: old.uid, summary: old.summary, fields: ['status'] });
   }
 
   if (ops.length) await Event.bulkWrite(ops, { ordered: false });
@@ -136,7 +156,7 @@ async function pollOnce(feedUrl) {
   // 5. Record hash, sync time, counts
   await SyncState.updateOne(
     { feedUrl },
-    { $set: { lastHash: hash, lastSyncAt: now, lastCounts: counts } },
+    { $set: { lastHash: hash, listHash: lHash, lastSyncAt: now, lastCounts: counts } },
     { upsert: true }
   );
   await SyncLog.create({
@@ -150,6 +170,7 @@ async function pollOnce(feedUrl) {
 
   runtime.lastResult = 'synced';
   runtime.lastError = null;
+  runtime.lastOkAt = now;
   return { result: 'synced', counts, changes };
 }
 

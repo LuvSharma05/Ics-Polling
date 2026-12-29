@@ -1,24 +1,31 @@
 # ICS Polling POC
 
-A backend that polls a hosted `.ics` feed on an interval, detects added / edited / removed
-events by UID, and keeps MongoDB in sync. Status page at `http://localhost:4000`.
+A backend that polls a hosted Practo `.ics` feed on an interval, keeps MongoDB in sync, and
+answers **"which slots are free?"** through one endpoint (groundwork for the Frontly AI agent).
+Status page with a "Find free slots" section at `http://localhost:4000`.
+
+The feed is an **anonymised** Practo export for one doctor (671 appointments, patients renamed
+"Patient N"). Never commit or deploy a real Practo export: it contains patient names.
 
 ```
 feed/                     <- deploy THIS folder to Vercel
   public/calendar.ics     <- the live feed (what gets served)
-  samples/calendar.v1.ics <- original 5 events
-  samples/calendar.v2.ics <- demo version: 1 edited, 1 removed, 1 added
+  samples/calendar.v1.ics       <- original anonymised export (671 appointments)
+  samples/calendar.reexport.ics <- same appointments, every UID/DTSTAMP new
+  samples/calendar.v2.ics       <- new export + 1 booked, 1 cancelled, 31 Dec morning filled
   vercel.json             <- text/calendar content type + no-cache headers
 backend/
   src/index.js            <- Express app + starts scheduler
   src/scheduler.js        <- poll loop (no overlapping polls)
   src/services/fetchFeed.js   <- GET + sha256 hash
   src/services/parseFeed.js   <- node-ical -> normalized events + per-event hash
-  src/services/syncService.js <- hash check, compare by UID, insert/update/cancel
-  src/models/             <- Event, SyncState (last hash), SyncLog (history)
-  src/routes/api.js       <- /api/status, /api/events, POST /api/sync
-  public/index.html       <- status page
-  scripts/demo.js         <- swap local feed between v1 / v2
+  src/services/syncService.js <- hash checks, compare by fingerprint, insert/update/cancel
+  src/services/freeSlots.js   <- free-slot finder
+  src/clinic.js           <- fixed clinic hours, lunch, periods, capacity, leave rule
+  src/models/             <- Event, SyncState (last hashes), SyncLog (history)
+  src/routes/api.js       <- /api/status, /api/events, /api/free-slots, /api/clinic, POST /api/sync
+  public/index.html       <- status page + "Find free slots"
+  scripts/demo.js         <- swap the feed between v1 / re-export / v2
 ```
 
 ## Run locally
@@ -30,25 +37,43 @@ backend/
    cp .env.example .env   # already done
    npm start
    ```
-3. Open http://localhost:4000. The 5 events from the feed appear within a few seconds.
+3. Open http://localhost:4000. The 671 appointments appear after the first poll.
 
 By default the backend serves `feed/public/calendar.ics` itself at
 `/local-feed/calendar.ics` and polls that, so you can test without Vercel.
 
-## Demo (section 6 of the approach)
+## Find free slots
+
+```
+GET /api/free-slots?date=2026-12-30&period=morning&limit=5[&sync=true]
+```
+
+- `period`: `morning` (09:00-13:00), `afternoon` (14:00-17:00), `evening` (17:00-20:00) or `any`
+- `limit`: how many slots to return (default 5, max 50)
+- `sync=true`: poll the feed first for the freshest answer
+
+The answer has `slots` (IST times + UTC start), `totalFree`, `booked` (times only, no names),
+`closed` (Sunday or a leave day), `alternatives` (when nothing is free: a later period the same day
+and the next open day) and `asOf` (last successful read of the feed).
+
+How it works: the 30-minute slots of the period (minus lunch, minus past slots) are checked against
+the active appointments of that day; a slot that overlaps a booking is taken (capacity 1). An
+"On Leave" entry closes the whole day. Hours, periods and capacity are fixed in `src/clinic.js`.
+
+## Demo
 
 ```bash
-# Against the Vercel feed: swap + git commit + push (Vercel redeploys automatically)
-npm run demo:change:deploy   # edit evt-002 title, remove evt-003, add evt-006
-# after the redeploy, next poll -> +1 added, 1 updated, 1 cancelled, 3 unchanged
+npm run db:clear             # start clean, then npm start: +671 added
+npm run demo:reexport:deploy # same appointments, all UIDs new -> "re-export", nothing updated
+npm run demo:change:deploy   # +30 Dec 09:00 booked, -30 Dec 11:00 cancelled, 31 Dec morning full
 npm run demo:reset:deploy    # back to v1
 
 # Local only (FEED_URL pointing at /local-feed): swap the file, no push
-npm run demo:change
-npm run demo:reset
-
-npm run db:clear             # wipe DB to start over
+npm run demo:change | demo:reexport | demo:reset
 ```
+
+Try on the status page: 30 Dec morning before and after `demo:change` (09:00 goes, 11:00 comes
+back), 31 Dec morning after `demo:change` (full -> alternatives), 17 Dec (leave), 27 Dec (Sunday).
 
 ## Host the feed on Vercel
 
@@ -62,23 +87,22 @@ npm run db:clear             # wipe DB to start over
 
 ## Rules when editing the .ics
 
-- Never change an event's `UID`. A new UID = a new event.
-- When editing an event, bump `SEQUENCE` and update `LAST-MODIFIED` (the backend still
-  detects the change without it, but logs a warning).
+- Appointments are matched by start + end + title, so changing any of those = old one
+  cancelled + new one added. UIDs may change freely (Practo changes them on every export).
+- Only use anonymised names.
 - To delete: remove the whole `BEGIN:VEVENT ... END:VEVENT` block (or set `STATUS:CANCELLED`).
 - Keep CRLF line endings (VS Code: bottom-right "LF/CRLF" switch).
 
 ## How change detection works
 
-1. Fetch feed → sha256 of the body. Same as stored hash → stop (**zero DB writes**).
-2. Parse events; each gets a content hash of its title, description, location, start, end,
-   all-day flag, RRULE, SEQUENCE and status.
-3. New UID → insert. Known UID with different content hash → update.
-   UID missing from feed → `status: cancelled`, `cancelReason: removed_from_feed` (never deleted;
-   restored if it comes back).
-4. Save the new feed hash + sync time + counts, and append a sync log entry.
+Practo puts the export time inside every UID, so the same appointment gets a new UID on each
+export. Appointments are therefore matched by a **fingerprint**: start + end + title
+(+ `#2`, `#3` for exact duplicates).
 
-`uid` has a unique index, so duplicates are impossible even if something goes wrong.
-
-Out of scope (per the approach doc): auth, multiple users/feeds, webhooks, retry/backoff,
-recurring-event expansion (RRULE is stored as text only).
+1. Fetch feed -> sha256 of the body. Same as stored -> stop (**zero DB writes**).
+2. Parse; hash the sorted list of fingerprints + content. Same as stored -> it is only a
+   re-export: remember the new body hash, log "re-export", update nothing.
+3. New fingerprint -> insert. Known fingerprint with different content -> update.
+   Fingerprint missing from the feed -> `status: cancelled`, `cancelReason: removed_from_feed`
+   (never deleted; restored if it comes back). A moved appointment = 1 cancelled + 1 added.
+4. Save both hashes + sync time + counts, and append a sync log entry.

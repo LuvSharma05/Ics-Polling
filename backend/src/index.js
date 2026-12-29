@@ -3,11 +3,23 @@ const express = require('express');
 const mongoose = require('mongoose');
 const config = require('./config');
 const { connectDB } = require('./db');
+const Event = require('./models/Event');
 const apiRouter = require('./routes/api');
 const { startScheduler } = require('./scheduler');
 
 async function main() {
   await connectDB(config.mongoUri);
+
+  // Events from before fingerprint matching have no `key`; they cannot be
+  // matched any more, so ask for a clean start instead of guessing.
+  const legacy = await Event.countDocuments({ key: { $exists: false } });
+  if (legacy) {
+    throw new Error(
+      `${legacy} stored events have no fingerprint key (old UID-based data). Run "npm run db:clear" and start again.`
+    );
+  }
+  // Create the key / start indexes and drop the old unique UID index.
+  await Event.syncIndexes();
 
   const app = express();
   app.use(express.json());

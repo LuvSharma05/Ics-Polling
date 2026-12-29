@@ -6,7 +6,7 @@ const mongoose = require('mongoose');
  */
 const syncLogSchema = new mongoose.Schema({
   at: { type: Date, default: Date.now, index: true },
-  result: { type: String, enum: ['synced', 'error'], required: true },
+  result: { type: String, enum: ['synced', 'reexport', 'error'], required: true },
   feedHash: String,
   durationMs: Number,
   counts: {
@@ -19,6 +19,7 @@ const syncLogSchema = new mongoose.Schema({
     {
       _id: false,
       type: { type: String }, // added | updated | cancelled
+      key: String,
       uid: String,
       summary: String,
       fields: [String], // which fields changed (for updates)

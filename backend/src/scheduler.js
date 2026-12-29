@@ -18,8 +18,11 @@ function startScheduler({ feedUrl, intervalSeconds }) {
       );
       for (const ch of r.changes) {
         const extra = ch.fields?.length ? ` (${ch.fields.join(', ')})` : '';
-        console.log(`    ${ch.type.padEnd(9)} ${ch.uid}  "${ch.summary}"${extra}`);
+        const when = (ch.key || '').split('|')[0].slice(0, 16).replace('T', ' ');
+        console.log(`    ${ch.type.padEnd(9)} ${when}Z  "${ch.summary}"${extra}`);
       }
+    } else if (r.result === 'reexport') {
+      console.log(`[poll ${time}] new export, same ${r.unchanged} appointments - nothing to update`);
     } else if (r.result === 'unchanged') {
       console.log(`[poll ${time}] unchanged (hash match) - skipped`);
     } else {

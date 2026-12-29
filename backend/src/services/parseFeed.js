@@ -31,14 +31,33 @@ function contentHash(ev) {
   return crypto.createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
+const normTitle = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
 /**
- * Parse raw .ics text into a Map<uid, normalizedEvent>.
+ * Fingerprint of an appointment: start + end + title. Practo UIDs change on
+ * every export, so this is what we match on instead. Exact duplicates
+ * (same time, same title) get "#2", "#3", ... so none is lost.
+ */
+function baseKey(ev) {
+  const t = (d) => (d ? d.toISOString() : '-');
+  return `${t(ev.start)}|${t(ev.end)}|${normTitle(ev.summary)}`;
+}
+
+/** One hash for the whole set of appointments, independent of UIDs and order. */
+function listHash(events) {
+  const lines = [...events.values()].map((e) => `${e.key}|${e.contentHash}`).sort();
+  return crypto.createHash('sha256').update(lines.join('\n')).digest('hex');
+}
+
+/**
+ * Parse raw .ics text into a Map<key, normalizedEvent>.
  * Only VEVENTs are kept. Recurring events are stored as their master
  * event + RRULE text (full expansion is out of scope for the POC).
  */
 function parseFeed(body) {
   const parsed = ical.sync.parseICS(body);
   const events = new Map();
+  const seen = new Map(); // baseKey -> how many times seen
 
   for (const item of Object.values(parsed)) {
     if (!item || item.type !== 'VEVENT' || !item.uid) continue;
@@ -58,10 +77,15 @@ function parseFeed(body) {
       status,
     };
     ev.contentHash = contentHash(ev);
-    events.set(ev.uid, ev);
+
+    const base = baseKey(ev);
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    ev.key = n === 1 ? base : `${base}#${n}`;
+    events.set(ev.key, ev);
   }
 
   return events;
 }
 
-module.exports = { parseFeed, HASHED_FIELDS };
+module.exports = { parseFeed, listHash, HASHED_FIELDS };

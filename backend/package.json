@@ -1,7 +1,7 @@
 {
   "name": "ics-polling-backend",
   "version": "1.0.0",
-  "description": "POC: poll a hosted .ics feed, detect changes by UID and keep MongoDB in sync",
+  "description": "POC: poll a Practo .ics feed, keep MongoDB in sync and find free slots",
   "main": "src/index.js",
   "type": "commonjs",
   "scripts": {
@@ -9,8 +9,10 @@
     "dev": "node --watch src/index.js",
     "demo:change": "node scripts/demo.js change",
     "demo:reset": "node scripts/demo.js reset",
+    "demo:reexport": "node scripts/demo.js reexport",
     "demo:change:deploy": "node scripts/demo.js change --deploy",
     "demo:reset:deploy": "node scripts/demo.js reset --deploy",
+    "demo:reexport:deploy": "node scripts/demo.js reexport --deploy",
     "db:clear": "node scripts/clear-db.js"
   },
   "engines": {

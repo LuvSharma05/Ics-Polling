@@ -45,6 +45,42 @@
   ul.log { list-style: none; padding: 0; margin: 0; }
   ul.log li { padding: 8px 0; border-bottom: 1px solid var(--border); }
   ul.log li:last-child { border-bottom: 0; }
+  .reexport { color: var(--blue); }
+
+  /* Find free slots */
+  .finder { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+  .finder label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .finder label.check { flex-direction: row; align-items: center; gap: 6px; padding-bottom: 8px; color: var(--text); font-size: 14px; }
+  .finder input, .finder select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); }
+  .finder input[type=number] { width: 72px; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .slots { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+  .slot { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--green); color: var(--green); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .slot.busy { border-color: var(--border); color: var(--muted); font-weight: 400; }
+  .alt { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .closed { color: var(--amber); font-weight: 600; }
+  #fsResult:empty { display: none; }
+
+  /* structured tables */
+  .filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px; }
+  .filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .filters label.check { flex-direction: row; align-items: center; gap: 6px; padding-bottom: 8px; color: var(--text); font-size: 14px; }
+  .filters input, .filters select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--text); }
+  .scroll { max-height: 560px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
+  .scroll table { border: 0; border-radius: 0; }
+  thead th { position: sticky; top: 0; background: var(--card); z-index: 2; }
+  tr.dayhead td { background: color-mix(in srgb, var(--blue) 9%, var(--card)); font-weight: 600; position: sticky; top: 33px; z-index: 1; }
+  tr.dayhead .muted { font-weight: 400; }
+  .num { font-variant-numeric: tabular-nums; }
+  a.link { color: var(--blue); cursor: pointer; text-decoration: none; font-weight: 400; font-size: 12px; }
+  a.link:hover { text-decoration: underline; }
+  .st { display: inline-block; min-width: 62px; text-align: center; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .st.free { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
+  .st.booked { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--red); }
+  .st.lunch, .st.past, .st.closed { background: color-mix(in srgb, var(--muted) 15%, transparent); color: var(--muted); }
+  tr.outside td { opacity: .45; }
+  details.daybox { margin-top: 12px; }
+  details.daybox summary { cursor: pointer; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -66,6 +102,26 @@
     <div id="err" class="error" style="margin-top:6px"></div>
   </div>
 
+  <h2>Find free slots</h2>
+  <div class="card">
+    <form class="finder" id="fsForm">
+      <label>Date <input type="date" id="fsDate" required /></label>
+      <label>Period
+        <select id="fsPeriod">
+          <option value="morning">Morning (09:00-13:00)</option>
+          <option value="afternoon">Afternoon (14:00-17:00)</option>
+          <option value="evening">Evening (17:00-20:00)</option>
+          <option value="any">Any time</option>
+        </select>
+      </label>
+      <label>Slots <input type="number" id="fsLimit" value="5" min="1" max="50" /></label>
+      <label class="check"><input type="checkbox" id="fsSync" /> Sync now first</label>
+      <button class="primary" id="fsGo">Find free slots</button>
+    </form>
+    <div id="fsResult" style="margin-top:14px"></div>
+    <div class="muted" style="margin-top:8px;font-size:12px">Calls <code id="fsUrl">GET /api/free-slots</code></div>
+  </div>
+
   <h2>Last sync result</h2>
   <div class="grid" style="margin-top:0">
     <div class="card stat"><div class="n added" id="cAdded">–</div><div class="l">Added</div></div>
@@ -74,12 +130,28 @@
     <div class="card stat"><div class="n" id="cUnchanged">–</div><div class="l">Unchanged</div></div>
   </div>
 
-  <h2>Events in database <span class="muted" id="totals"></span></h2>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>Last sync</th><th>UID</th><th>Title</th><th>Start</th><th>Seq</th><th>Status</th><th>Last changed</th></tr></thead>
-      <tbody id="events"></tbody>
-    </table>
+  <h2>Appointments in database <span class="muted" id="totals"></span></h2>
+  <div class="card">
+    <div class="filters">
+      <label>Date <input type="date" id="evDate" /></label>
+      <label>Patient <input type="search" id="evName" placeholder="e.g. Patient 12" /></label>
+      <label>Status
+        <select id="evStatus">
+          <option value="all">All</option>
+          <option value="confirmed">Active</option>
+          <option value="cancelled">Cancelled</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="evChanged" /> Only changed in last sync</label>
+      <button type="button" id="evClear">Clear</button>
+    </div>
+    <div class="muted" id="evSummary" style="margin-bottom:8px;font-size:12px"></div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Time (IST)</th><th>Patient</th><th>Status</th><th>Last sync</th><th>Last changed</th></tr></thead>
+        <tbody id="events"></tbody>
+      </table>
+    </div>
   </div>
 
   <h2>Sync history</h2>
@@ -90,13 +162,24 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 const fmt = (d) => (d ? new Date(d).toLocaleString() : '–');
+// key = "<startISO>|<endISO>|<title>[#n]" -> readable start time
+const keyTime = (k) => { const t = String(k || '').split('|')[0]; return t && t !== '-' ? fmt(t) : ''; };
+
+// The events list is large, so it is only re-fetched when a sync changed something.
+let events = [];
+let eventsVersion = null;
+let loading = false;
 
 async function load() {
+  if (loading) return; // never stack refreshes on a slow connection
+  loading = true;
   try {
-    const [status, events] = await Promise.all([
-      fetch('/api/status').then((r) => r.json()),
-      fetch('/api/events').then((r) => r.json()),
-    ]);
+    const status = await fetch('/api/status').then((r) => r.json());
+    const version = String(status.lastSyncAt);
+    if (version !== eventsVersion) {
+      events = await fetch('/api/events').then((r) => r.json());
+      eventsVersion = version;
+    }
 
     $('feedUrl').textContent = status.feedUrl;
     $('interval').textContent = status.pollIntervalSeconds;
@@ -116,36 +199,22 @@ async function load() {
     const t = status.totals;
     $('totals').textContent = `· ${events.length} total, ${t.confirmed || 0} active, ${t.cancelled || 0} cancelled`;
 
-    // What happened to each UID in the most recent sync that found changes
+    // What happened to each appointment (by fingerprint key) in the most recent sync that found changes
     const lastSync = status.recent.find((l) => l.result === 'synced');
-    const changeByUid = new Map((lastSync?.changes || []).map((ch) => [ch.uid, ch]));
 
-    $('events').innerHTML = events.map((e) => {
-      const ch = changeByUid.get(e.uid);
-      const cls = [e.status === 'cancelled' ? 'is-cancelled' : '', ch ? 'row-' + ch.type : ''].join(' ');
-      const badge = ch
-        ? `<span class="badge ${ch.type}">${ch.type}</span>` +
-          (ch.type === 'updated' && ch.fields?.length
-            ? `<div class="muted" style="font-size:12px">${esc(ch.fields.join(', '))}</div>` : '')
-        : '<span class="muted">unchanged</span>';
-      return `
-      <tr class="${cls}">
-        <td class="change">${badge}</td>
-        <td><code>${esc(e.uid)}</code></td>
-        <td class="wrap">${esc(e.summary)}</td>
-        <td>${e.allDay ? new Date(e.start).toLocaleDateString() + ' (all day)' : fmt(e.start)}</td>
-        <td>${e.sequence}</td>
-        <td class="status"><span class="pill ${e.status === 'cancelled' ? 'cancelled' : 'synced'}">${esc(e.status)}</span>
-          ${e.cancelReason ? `<div class="muted" style="font-size:12px">${esc(e.cancelReason.replace(/_/g, ' '))}</div>` : ''}</td>
-        <td>${fmt(e.lastChangedAt)}</td>
-      </tr>`;
-    }).join('') || '<tr><td colspan="7" class="muted">No events yet.</td></tr>';
+    const sig = (lastSync?._id || '') + '|' + eventsVersion;
+    if (sig !== renderedSig) {
+      changeByKey = new Map((lastSync?.changes || []).map((ch) => [ch.key, ch]));
+      renderedSig = sig;
+      renderEvents();
+    }
 
     $('log').innerHTML = status.recent.map((l) => {
       if (l.result === 'error') return `<li><span class="pill error">error</span> ${fmt(l.at)} — ${esc(l.error)}</li>`;
+      if (l.result === 'reexport') return `<li><span class="pill reexport">re-export</span> ${fmt(l.at)} — new export (new UIDs), same ${l.counts?.unchanged} appointments, nothing to update <span class="muted">(${l.durationMs} ms)</span></li>`;
       const c = l.counts;
       const details = (l.changes || []).map((ch) =>
-        `<div style="padding-left:12px"><span class="${ch.type}">${ch.type}</span> <code>${esc(ch.uid)}</code> “${esc(ch.summary)}”${ch.fields?.length && ch.type === 'updated' ? ` <span class="muted">(${esc(ch.fields.join(', '))})</span>` : ''}</div>`
+        `<div style="padding-left:12px"><span class="${ch.type}">${ch.type}</span> ${esc(keyTime(ch.key))} “${esc(ch.summary)}”${ch.fields?.length && ch.type === 'updated' ? ` <span class="muted">(${esc(ch.fields.join(', '))})</span>` : ''}</div>`
       ).join('');
       return `<li><span class="pill synced">synced</span> ${fmt(l.at)} —
         <span class="added">+${c.added}</span> · <span class="updated">~${c.updated}</span> ·
@@ -154,6 +223,8 @@ async function load() {
     }).join('') || '<li class="muted">No syncs yet.</li>';
   } catch (e) {
     $('err').textContent = 'Could not reach backend: ' + e.message;
+  } finally {
+    loading = false;
   }
 }
 
@@ -162,6 +233,141 @@ $('pollNow').onclick = async () => {
   await fetch('/api/sync', { method: 'POST' });
   $('pollNow').disabled = false;
   load();
+};
+
+// ---- Appointments table (grouped by IST day) ----
+let changeByKey = new Map();
+let renderedSig = null;
+const IST = 'Asia/Kolkata';
+const istDay = (d) => new Date(new Date(d).getTime() + 330 * 60000).toISOString().slice(0, 10);
+const istTime = (d) => new Date(new Date(d).getTime() + 330 * 60000).toISOString().slice(11, 16);
+const dayLabel = (day) => new Date(day + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const fmtIst = (d) => (d ? new Date(d).toLocaleString('en-GB', { timeZone: IST, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '–');
+
+function renderEvents() {
+  const day = $('evDate').value;
+  const name = $('evName').value.trim().toLowerCase();
+  const st = $('evStatus').value;
+  const onlyChanged = $('evChanged').checked;
+
+  const rows = events.filter((e) =>
+    (!day || istDay(e.start) === day) &&
+    (!name || (e.summary || '').toLowerCase() === name || (e.summary || '').toLowerCase().includes(name) && !/^patient \d+$/.test(name)) &&
+    (st === 'all' || (st === 'cancelled' ? e.status === 'cancelled' : e.status !== 'cancelled')) &&
+    (!onlyChanged || changeByKey.has(e.key))
+  );
+
+  const groups = new Map();
+  for (const e of rows) {
+    const d = istDay(e.start);
+    if (!groups.has(d)) groups.set(d, []);
+    groups.get(d).push(e);
+  }
+
+  $('evSummary').textContent = `Showing ${rows.length} of ${events.length} appointments on ${groups.size} day(s). Times are IST.`;
+
+  let html = '';
+  for (const [d, list] of groups) {
+    const active = list.filter((e) => e.status !== 'cancelled').length;
+    html += `<tr class="dayhead"><td colspan="5">${esc(dayLabel(d))}
+      <span class="muted">· ${list.length} appointment(s)${active !== list.length ? `, ${active} active` : ''}</span>
+      &nbsp;<a class="link" data-check="${d}">check free slots for this day →</a></td></tr>`;
+    for (const e of list) {
+      const ch = changeByKey.get(e.key);
+      const cls = [e.status === 'cancelled' ? 'is-cancelled' : '', ch ? 'row-' + ch.type : ''].join(' ');
+      const badge = ch
+        ? `<span class="badge ${ch.type}">${ch.type}</span>` +
+          (ch.type === 'updated' && ch.fields?.length ? ` <span class="muted" style="font-size:12px">${esc(ch.fields.join(', '))}</span>` : '')
+        : '<span class="muted">unchanged</span>';
+      const time = e.allDay ? 'all day' : `${istTime(e.start)} – ${istTime(e.end)}`;
+      html += `<tr class="${cls}">
+        <td class="num">${time}</td>
+        <td class="wrap">${esc(e.summary)}</td>
+        <td class="status"><span class="pill ${e.status === 'cancelled' ? 'cancelled' : 'synced'}">${e.status === 'cancelled' ? 'cancelled' : 'active'}</span>
+          ${e.cancelReason ? `<span class="muted" style="font-size:12px"> ${esc(e.cancelReason.replace(/_/g, ' '))}</span>` : ''}</td>
+        <td class="change">${badge}</td>
+        <td>${fmtIst(e.lastChangedAt)}</td>
+      </tr>`;
+    }
+  }
+  $('events').innerHTML = html || `<tr><td colspan="5" class="muted">${events.length ? 'No appointments match the filters.' : 'No appointments yet.'}</td></tr>`;
+}
+
+['evDate', 'evName', 'evStatus', 'evChanged'].forEach((id) => $(id).addEventListener('input', renderEvents));
+$('evClear').onclick = () => { $('evDate').value = ''; $('evName').value = ''; $('evStatus').value = 'all'; $('evChanged').checked = false; renderEvents(); };
+$('events').addEventListener('click', (ev) => {
+  const d = ev.target.dataset?.check;
+  if (!d) return;
+  $('fsDate').value = d;
+  $('fsPeriod').value = 'any';
+  $('fsForm').requestSubmit();
+  $('fsForm').scrollIntoView({ behavior: 'smooth' });
+});
+
+// ---- Find free slots ----
+const istToday = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+$('fsDate').value = istToday;
+
+function renderSlots(r) {
+  const head = `<div><b>${esc(r.weekday)} ${esc(r.date)}</b> · ${esc(r.period)} <span class="muted">(${esc(r.periodHours)} IST)</span></div>`;
+  const asOf = `<div class="muted" style="font-size:12px;margin-top:6px">As of ${fmt(r.asOf)}${r.sync ? ` · synced first: ${esc(r.sync.result)}${r.sync.error ? ' (' + esc(r.sync.error) + ')' : ''}` : ''}</div>`;
+  const chips = (slots) => `<div class="slots">${slots.map((s) => `<span class="slot">${esc(s.start)}</span>`).join('')}</div>`;
+
+  if (r.closed) {
+    return head + `<div class="closed" style="margin-top:8px">Closed: ${esc(r.closed.reason)}${r.closed.entry ? ' (“' + esc(r.closed.entry) + '”)' : ''}</div>` + alts(r) + breakdown(r) + asOf;
+  }
+  const body = r.slots.length
+    ? `<div style="margin-top:8px">Free: showing ${r.slots.length} of ${r.totalFree}</div>` + chips(r.slots)
+    : `<div class="closed" style="margin-top:8px">No free ${esc(r.period)} slots on this day.</div>`;
+  const booked = r.booked.length
+    ? `<div class="muted" style="font-size:12px">Booked that day: ${r.booked.map((b) => esc(b.start + '-' + b.end)).join(', ')}</div>`
+    : '<div class="muted" style="font-size:12px">No bookings that day.</div>';
+  return head + body + booked + alts(r) + breakdown(r) + asOf;
+
+  function breakdown(r) {
+    if (!r.day) return '';
+    const counts = r.day.rows.reduce((m, x) => ((m[x.state] = (m[x.state] || 0) + 1), m), {});
+    const rows = r.day.rows.map((x) => {
+      const dim = r.period !== 'any' && x.period !== r.period ? ' class="outside"' : '';
+      const by = x.by.map((b) => `${esc(b.title)} <span class="muted">(${esc(b.start)}–${esc(b.end)})</span>`).join('<br>');
+      return `<tr${dim}><td class="num">${esc(x.start)} – ${esc(x.end)}</td><td>${esc(x.period)}</td>
+        <td><span class="st ${esc(x.state)}">${esc(x.state)}</span></td><td class="wrap">${by || '<span class="muted">–</span>'}</td></tr>`;
+    }).join('');
+    const outside = r.day.outsideHours.length
+      ? `<div class="muted" style="font-size:12px;margin-top:6px">Outside clinic hours (not counted): ${r.day.outsideHours.map((b) => esc(b.title + ' ' + b.start + '–' + b.end)).join(', ')}</div>` : '';
+    return `<details class="daybox" open><summary>Full day check: every slot of ${esc(r.date)}
+        <span class="muted" style="font-weight:400">(${Object.entries(counts).map(([k, v]) => v + ' ' + k).join(', ')})</span></summary>
+      <div class="table-wrap" style="margin-top:8px"><table>
+        <thead><tr><th>Slot (IST)</th><th>Period</th><th>State</th><th>Booked by (overlapping appointment)</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>${outside}
+      <div class="muted" style="font-size:12px;margin-top:6px">A slot is booked when any appointment overlaps it (capacity 1). Rows outside the chosen period are faded.</div>
+    </details>`;
+  }
+
+  function alts(r) {
+    if (!r.alternatives?.length) return '';
+    return `<div class="alt"><b>Alternatives</b>` + r.alternatives.map((a) =>
+      `<div style="margin-top:6px">${esc(a.weekday)} ${esc(a.date)} · ${esc(a.period)} <span class="muted">(${esc(a.reason)})</span>${chips(a.slots)}</div>`
+    ).join('') + '</div>';
+  }
+}
+
+$('fsForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const q = new URLSearchParams({ date: $('fsDate').value, period: $('fsPeriod').value, limit: $('fsLimit').value, detail: 'true' });
+  if ($('fsSync').checked) q.set('sync', 'true');
+  const url = '/api/free-slots?' + q;
+  $('fsUrl').textContent = 'GET ' + url;
+  $('fsGo').disabled = true;
+  try {
+    const r = await fetch(url).then((x) => x.json());
+    $('fsResult').innerHTML = r.error ? `<div class="error">${esc(r.error)}</div>` : renderSlots(r);
+  } catch (e) {
+    $('fsResult').innerHTML = `<div class="error">${esc(e.message)}</div>`;
+  } finally {
+    $('fsGo').disabled = false;
+    if ($('fsSync').checked) load();
+  }
 };
 
 load();
